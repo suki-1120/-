@@ -1,0 +1,261 @@
+我發現問題點了！這是因為之前的程式碼在過關後，雖然進度顯示回到了 0，但背後的計算變數（progress）沒有歸零。
+
+當你第一關打了 15 個字後，progress 變成了 15；進入第二關後，你只要再打 1 個字，progress 就變成了 16，因為 16 大於 15，程式就以為你又過關了，所以直接跳到第三關。
+
+這一次我做了**「精準修正」**：在進入升級頁面的瞬間，強制將 progress 重置為 0，並清空畫面上的殘餘敵人。
+
+修正後的完整程式碼（保留所有功能，修復跳關問題）
+HTML
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <title>文字戰役：職人精準之刃</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: "Courier New", "SimSun", "PMingLiU", serif; }
+        canvas { display: block; }
+        #ui { position: absolute; top: 30px; left: 30px; color: #fff; font-size: 20px; line-height: 1.6; z-index: 10; }
+        #input-area { position: absolute; bottom: 40px; left: 50%; transform: translateX(-50%); text-align: center; }
+        input { background: transparent; border: none; border-bottom: 2px solid #fff; color: #fff; font-size: 32px; text-align: center; outline: none; width: 500px; padding: 5px; letter-spacing: 5px; }
+        #upgrade-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.9); display: none; flex-direction: column;
+            justify-content: center; align-items: center; color: #fff; z-index: 100;
+        }
+        .upgrade-card {
+            border: 1px solid #fff; padding: 20px; margin: 10px; width: 320px;
+            cursor: pointer; text-align: center; transition: 0.3s;
+        }
+        .upgrade-card:hover { background: #fff; color: #000; }
+        #time-bar { position: absolute; top: 0; left: 0; height: 5px; background: #f00; width: 0%; }
+        .hint { color: #555; font-size: 14px; margin-top: 10px; }
+    </style>
+</head>
+<body>
+    <div id="time-bar"></div>
+    <div id="ui">
+        【 關卡：<span id="level">1</span> 】<br>
+        【 進度：<span id="progress">0</span> / 15 】<br>
+        【 魂：<span id="hp">100</span> 】<br>
+        【 覺醒：<span id="perks">無</span> 】
+    </div>
+
+    <div id="upgrade-screen">
+        <h2>--- 選擇一項永久領悟 ---</h2>
+        <div class="upgrade-card" onclick="selectPerk('pierce')"><h3>指向攻擊</h3><p>【貫穿】子彈擊碎後方所有文字</p></div>
+        <div class="upgrade-card" onclick="selectPerk('aoe')"><h3>範圍攻擊</h3><p>【爆破】擊中時炸裂周圍文字</p></div>
+        <div class="upgrade-card" onclick="selectPerk('time')"><h3>時間暫停</h3><p>輸入「暫停」並按Enter定格3秒</p></div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+    <div id="input-area">
+        <input type="text" id="wordInput" autofocus autocomplete="off">
+        <div class="hint">輸入文字後按 [Enter] 發射，按 [ESC] 清除</div>
+    </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas'), ctx = canvas.getContext('2d');
+const inputEl = document.getElementById('wordInput'), hpEl = document.getElementById('hp'), levelEl = document.getElementById('level'), progressEl = document.getElementById('progress');
+const upgradeScreen = document.getElementById('upgrade-screen'), perkDisplay = document.getElementById('perks'), timeBar = document.getElementById('time-bar');
+
+canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+const centerX = canvas.width / 2, centerY = canvas.height / 2;
+
+let level = 1, hp = 100, progress = 0, enemies = [], bullets = [], particles = [], shake = 0;
+let perks = { pierce: false, aoe: false, time: false };
+let timeStopFrames = 0, frameCount = 0, gameState = 'play';
+let turretAngle = -Math.PI / 2; 
+
+const wordLibrary = {
+    2: ["打鐵", "研磨", "淬火", "鋼鐵", "皮革", "水族", "咖啡", "捷運", "陽光", "手機", "晚餐", "微風", "書店", "藍天", "微笑", "雨傘", "電腦", "筆記", "超商", "公車", "電影", "相機", "音樂", "旅行", "放假", "加班", "珍奶", "夜市", "火鍋", "蛋餅", "水草", "魚缸", "利刃", "鍛造", "刻痕", "蜂鳴", "螢幕", "鍵盤", "滑鼠", "充電", "窗戶", "枕頭", "地圖", "風景", "森林", "海洋", "微波", "烤箱", "洗滌", "跑步"],
+    3: ["便利店", "公車站", "電影院", "筆記本", "紅綠燈", "洗面乳", "電風扇", "吸塵器", "巧克力", "三明治", "大草原", "保溫瓶", "冰淇淋", "爆米花", "腳踏車", "計算機", "衛生紙", "吹風機", "悠遊卡", "熱炒店", "牛肉麵", "小籠包", "芒果冰", "臭豆腐", "珍珠乳", "磨刀石", "鼓風爐", "極火蝦", "孔雀魚", "方向盤", "安全帶", "運動鞋", "馬拉松", "太平洋", "阿里山", "台北塔", "捷運站", "錄音筆", "攝影機", "顯示器"],
+    4: ["大腸包小腸", "自動販賣機", "世界紀錄", "環境保護", "太空梭站", "人工智慧", "電子商務", "行動支付", "虛擬現實", "網際網路", "連鎖反應", "蝴蝶效應", "地心引力", "量子力學", "深度學習", "星際旅行", "時空隧道", "古今中外", "百家爭鳴", "職人精神"]
+};
+
+function playTone(f, type, d) {
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = type; o.frequency.setValueAtTime(f, audioCtx.currentTime);
+    o.connect(g); g.connect(audioCtx.destination);
+    g.gain.setValueAtTime(0.05, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + d);
+    o.start(); o.stop(audioCtx.currentTime + d);
+}
+
+// 核心邏輯：Enter 發射與 ESC 清空
+inputEl.addEventListener('keydown', (e) => {
+    if (gameState !== 'play') return;
+
+    if (e.key === "Enter") {
+        const val = inputEl.value.trim();
+        if (perks.time && val === "暫停") {
+            timeStopFrames = 180;
+            playTone(200, 'square', 0.5);
+            inputEl.value = "";
+            return;
+        }
+        const targetIdx = enemies.findIndex(en => en.text === val);
+        if (targetIdx > -1) {
+            fire(enemies[targetIdx]);
+        } else {
+            playTone(150, 'sine', 0.1); 
+        }
+        inputEl.value = ""; 
+    }
+
+    if (e.key === "Escape") {
+        inputEl.value = ""; 
+        playTone(300, 'sine', 0.05);
+    }
+});
+
+function fire(target) {
+    const angle = Math.atan2(target.y - centerY, target.x - centerX);
+    turretAngle = angle;
+    bullets.push({ 
+        x: centerX, y: centerY, 
+        vx: Math.cos(angle) * 22, vy: Math.sin(angle) * 22,
+        isPierce: perks.pierce,
+        isAOE: perks.aoe,
+        hitIds: new Set()
+    });
+    playTone(400, 'triangle', 0.1);
+}
+
+function selectPerk(type) {
+    perks[type] = true;
+    let names = [];
+    if(perks.pierce) names.push("指向");
+    if(perks.aoe) names.push("範圍");
+    if(perks.time) names.push("時停");
+    perkDisplay.innerText = names.join("、");
+    upgradeScreen.style.display = 'none';
+    gameState = 'play';
+    inputEl.focus();
+}
+
+function update() {
+    if (hp <= 0 || gameState !== 'play') return;
+
+    if (timeStopFrames > 0) {
+        timeStopFrames--;
+        timeBar.style.width = (timeStopFrames / 180 * 100) + "%";
+    } else {
+        timeBar.style.width = "0%";
+    }
+    
+    frameCount++;
+    if (timeStopFrames <= 0 && frameCount % Math.max(40, 160 - level * 10) === 0) {
+        let wordSize = 2;
+        if (level > 6) wordSize = 4;
+        else if (level > 3) wordSize = 3;
+
+        const pool = wordLibrary[wordSize];
+        const word = pool[Math.floor(Math.random() * pool.length)];
+        const angle = Math.random() * Math.PI * 2;
+        enemies.push({ id: Math.random(), x: centerX + Math.cos(angle) * 800, y: centerY + Math.sin(angle) * 800, text: word, speed: 0.35 + level * 0.12 });
+    }
+
+    enemies.forEach((e, i) => {
+        if (timeStopFrames <= 0) {
+            const angle = Math.atan2(centerY - e.y, centerX - e.x);
+            e.x += Math.cos(angle) * e.speed; e.y += Math.sin(angle) * e.speed;
+        }
+        if (Math.hypot(e.x - centerX, e.y - centerY) < 45) {
+            hp -= 10; hpEl.innerText = hp;
+            enemies.splice(i, 1); shake = 10;
+            if(hp <= 0) { alert("【 魂 滅 】"); location.reload(); }
+        }
+    });
+
+    bullets.forEach((b, bi) => {
+        b.x += b.vx; b.y += b.vy;
+        enemies.forEach((e, ei) => {
+            if (Math.hypot(b.x - e.x, b.y - e.y) < 35 && !b.hitIds.has(e.id)) {
+                b.hitIds.add(e.id);
+                if (b.isAOE) {
+                    const hX = e.x, hY = e.y;
+                    let toDel = [];
+                    enemies.forEach((e2, ei2) => { if (Math.hypot(hX - e2.x, hY - e2.y) < 150) toDel.push(ei2); });
+                    toDel.sort((a,b)=>b-a).forEach(idx => {
+                        createParticles(enemies[idx].x, enemies[idx].y, "爆");
+                        enemies.splice(idx, 1); progress++;
+                    });
+                } else {
+                    createParticles(e.x, e.y, "碎");
+                    enemies.splice(ei, 1); progress++;
+                }
+                if (!b.isPierce) bullets.splice(bi, 1);
+                
+                // 這裡更新進度條顯示
+                progressEl.innerText = progress;
+                playTone(300, 'sine', 0.1);
+                
+                // --- 關鍵修復：過關判定與進度重置 ---
+                if (progress >= 15) { 
+                    level++; 
+                    progress = 0; // 重置進度為 0
+                    levelEl.innerText = level; 
+                    progressEl.innerText = progress; // UI 同步歸零
+                    gameState = 'upgrade'; 
+                    upgradeScreen.style.display = 'flex'; 
+                    enemies = []; // 清空殘餘敵人，讓下一關重新開始
+                    bullets = []; 
+                }
+            }
+        });
+        if(b.x < -100 || b.x > canvas.width+100 || b.y < -100 || b.y > canvas.height+100) bullets.splice(bi, 1);
+    });
+
+    particles.forEach((p, i) => { p.x += p.vx; p.y += p.vy; p.life -= 0.02; if (p.life <= 0) particles.splice(i, 1); });
+    if (shake > 0) shake *= 0.8;
+}
+
+function createParticles(x, y, text) {
+    for(let i=0; i<6; i++) particles.push({ x, y, vx: (Math.random()-0.5)*10, vy: (Math.random()-0.5)*10, life: 1, text });
+}
+
+function draw() {
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.translate((Math.random()-0.5)*shake, (Math.random()-0.5)*shake);
+    if (timeStopFrames > 0) { ctx.strokeStyle = "rgba(255, 0, 0, 0.4)"; ctx.lineWidth = 10; ctx.strokeRect(0, 0, canvas.width, canvas.height); }
+
+    ctx.save();
+    ctx.translate(centerX, centerY);
+    ctx.rotate(turretAngle);
+    ctx.fillStyle = (timeStopFrames > 0) ? "#f44" : "#fff";
+    ctx.fillRect(0, -12, 45, 24); 
+    ctx.beginPath(); 
+    ctx.arc(0, 0, 25, 0, Math.PI * 2); 
+    ctx.fill(); 
+    ctx.strokeStyle = "#000"; 
+    ctx.lineWidth = 2;
+    ctx.strokeRect(0, -12, 45, 24);
+    ctx.beginPath(); 
+    ctx.arc(0, 0, 25, 0, Math.PI * 2); 
+    ctx.stroke();
+    ctx.restore();
+
+    enemies.forEach(e => {
+        ctx.fillStyle = (timeStopFrames > 0) ? "#600" : "#fff";
+        ctx.font = "22px serif"; ctx.fillText(`[ ${e.text} ]`, e.x, e.y);
+    });
+
+    bullets.forEach(b => {
+        ctx.fillStyle = "#fff";
+        let t = "斬";
+        if(b.isPierce && b.isAOE) t = "毀"; else if(b.isPierce) t = "極"; else if(b.isAOE) t = "烈";
+        ctx.fillText(t, b.x, b.y);
+    });
+
+    particles.forEach(p => { ctx.globalAlpha = p.life; ctx.fillText(p.text, p.x, p.y); });
+    ctx.restore();
+    update();
+    requestAnimationFrame(draw);
+}
+document.addEventListener('mousedown', () => inputEl.focus());
+draw();
+</script>
+</body>
+</html>
